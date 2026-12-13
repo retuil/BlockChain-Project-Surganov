@@ -10,6 +10,9 @@ from scipy.optimize import brentq
 from scipy.special import erfcx, log_ndtr
 
 
+DEFAULT_FIXED_WITHDRAWAL_COST = 50.0
+
+
 class LeverageThresholds(TypedDict):
     MIN_LEVERAGE: float
     TARGET_LEVERAGE: float
@@ -78,7 +81,7 @@ def calibrate_hyperliquid_basis(
     as_of: pd.Timestamp | str | None = None,
     exchange_cap: float | None = None,
     execution_cost: float = HyperliquidBasisParams.EXECUTION_COST,
-    fixed_withdrawal_cost: float = 0.0,
+    fixed_withdrawal_cost: float = DEFAULT_FIXED_WITHDRAWAL_COST,
     equity: float | None = None,
 ) -> LeverageThresholds:
     """Return keyword arguments for the three HyperliquidBasisParams thresholds.
@@ -110,6 +113,31 @@ def calibrate_hyperliquid_basis(
     if not np.isfinite(funding).all():
         raise ValueError("Funding must contain finite hourly rates.")
 
+    returns = np.diff(np.log(prices.to_numpy()))
+    return leverage_thresholds_from_estimates(
+        drift=float(returns.mean()),
+        volatility=float(returns.std(ddof=1)),
+        hourly_funding=float(funding.mean()),
+        exchange_cap=exchange_cap,
+        execution_cost=execution_cost,
+        fixed_withdrawal_cost=fixed_withdrawal_cost,
+        equity=equity,
+    )
+
+
+def leverage_thresholds_from_estimates(
+    drift: float,
+    volatility: float,
+    hourly_funding: float,
+    *,
+    exchange_cap: float | None = None,
+    execution_cost: float = HyperliquidBasisParams.EXECUTION_COST,
+    fixed_withdrawal_cost: float = DEFAULT_FIXED_WITHDRAWAL_COST,
+    equity: float | None = None,
+) -> LeverageThresholds:
+    """Apply the basis calibration rules to hourly estimates before stress scaling."""
+    if not all(map(math.isfinite, (drift, volatility, hourly_funding))) or volatility < 0:
+        raise ValueError("Expected finite hourly estimates and nonnegative volatility.")
     cap = HyperliquidBasis.MAX_LEVERAGE if exchange_cap is None else exchange_cap
     if not math.isfinite(cap) or cap < 1:
         raise ValueError("exchange_cap must be finite and at least 1.")
@@ -120,13 +148,13 @@ def calibrate_hyperliquid_basis(
     if fixed_withdrawal_cost > 0 and equity is None:
         raise ValueError("equity is required when fixed_withdrawal_cost is positive.")
 
-    returns = np.diff(np.log(prices.to_numpy()))
-    drift = float(returns.mean())
-    volatility = 1.5 * float(returns.std(ddof=1))
-    maximum = _risk_leverage(drift, volatility, hours=3, risk=0.0001, exchange_cap=cap)
-    target = min(_risk_leverage(drift, volatility, hours=24, risk=0.001, exchange_cap=cap), maximum)
+    stressed_volatility = 1.5 * volatility
+    maximum = _risk_leverage(drift, stressed_volatility, hours=3, risk=0.0001, exchange_cap=cap)
+    target = min(
+        _risk_leverage(drift, stressed_volatility, hours=24, risk=0.001, exchange_cap=cap), maximum
+    )
 
-    net_funding = float(funding.mean()) * (14 * 24) - execution_cost
+    net_funding = hourly_funding * (14 * 24) - execution_cost
     minimum = 0.0
     if net_funding > 0 and target > 0:
         # With matched spot and short notionals, short notional / equity is

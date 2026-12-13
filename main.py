@@ -1,6 +1,7 @@
 """Run independent LINK basis and Aave backtests on Train and Test."""
 
 import math
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,7 @@ TURNOVER = "turnover_usd"
 FEES = "execution_cost_usd"
 REBALANCES = "rebalances"
 LIQUIDATIONS = "liquidations"
+LIQ_PRICE = "short_liquidation_price_usdt"
 
 
 class BacktestBasis(HyperliquidBasis):
@@ -69,13 +71,21 @@ def load_market() -> pd.DataFrame:
 
 
 def run_basis(
-    market: pd.DataFrame, params: HyperliquidBasisParams, *, rebalance: bool
+    market: pd.DataFrame,
+    params: HyperliquidBasisParams,
+    *,
+    rebalance: bool,
+    parameter_updates: Mapping[pd.Timestamp, HyperliquidBasisParams] | None = None,
+    record_liquidation_price: bool = False,
 ) -> pd.DataFrame:
     strategy = BacktestBasis(params, rebalance=rebalance)
     ledger = strategy.execution_ledger
     history = []
+    barriers = []
 
     for timestamp, price, funding in market[[PRICE, FUNDING]].itertuples():
+        if parameter_updates is not None and timestamp in parameter_updates:
+            strategy.set_params(parameter_updates[timestamp])
         first_record = len(ledger.records)
         strategy.step(
             Observation(
@@ -97,7 +107,12 @@ def run_basis(
                 LIQUIDATIONS: int(strategy.liquidated_this_hour),
             }
         )
-    return pd.DataFrame(history, index=market.index)
+        if record_liquidation_price:
+            barriers.append(strategy.get_entity("HEDGE").liquidation_price)
+    result = pd.DataFrame(history, index=market.index)
+    if record_liquidation_price:
+        result[LIQ_PRICE] = barriers
+    return result
 
 
 def run_aave(annual_yield: pd.Series) -> pd.DataFrame:

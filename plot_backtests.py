@@ -17,14 +17,27 @@ STRATEGIES = (
 )
 
 
-def plot_backtests(results_dir: Path = RESULTS) -> list[Path]:
+def plot_backtests(
+    results_dir: Path = RESULTS,
+    *,
+    splits: tuple[str, ...] = ("train", "test"),
+    reference_strategies: tuple[tuple[str, str, str, str], ...] = STRATEGIES,
+    reference_overlays: tuple[tuple[Path, tuple[str, str, str, str]], ...] = (),
+    extra_strategies: tuple[tuple[str, str, str, str], ...] = (),
+    output_dir: Path | None = None,
+    chart_suffix: str = "",
+) -> list[Path]:
     """Save one PNG per split and return the paths to the generated plots."""
+    output_dir = results_dir if output_dir is None else output_dir
+    sources = [(results_dir, style) for style in reference_strategies]
+    sources.extend(reference_overlays)
+    sources.extend((output_dir, style) for style in extra_strategies)
     paths = []
-    for split in ("train", "test"):
+    for split in splits:
         figure = Figure(figsize=(11, 7), layout="constrained", facecolor="white")
         capital_ax, drawdown_ax = figure.subplots(2, sharex=True, height_ratios=[2, 1])
-        for filename, label, color, linestyle in STRATEGIES:
-            history = pd.read_csv(results_dir / f"{split}_{filename}.csv", index_col="time")
+        for history_dir, (filename, label, color, linestyle) in sources:
+            history = pd.read_csv(history_dir / f"{split}_{filename}.csv", index_col="time")
             history.index = pd.to_datetime(history.index, utc=True)
             capital = history[CAPITAL]
             drawdown = capital / capital.cummax().clip(lower=INITIAL_CAPITAL) - 1
@@ -44,7 +57,8 @@ def plot_backtests(results_dir: Path = RESULTS) -> list[Path]:
                     arrowprops={"arrowstyle": "-", "color": color},
                 )
 
-        figure.suptitle(f"LINK и Aave V3 USDC · {split.title()}", fontsize=19, fontweight="bold")
+        title = "LINK и Aave V3 USDC" if reference_strategies else "LINK · Динамические коридоры плеча"
+        figure.suptitle(f"{title} · {split.title()}", fontsize=19, fontweight="bold")
         capital_ax.axhline(INITIAL_CAPITAL, color="#627180", linestyle=":", linewidth=1)
         capital_ax.set_ylabel("Капитал, USD")
         capital_ax.yaxis.set_major_formatter(
@@ -64,7 +78,7 @@ def plot_backtests(results_dir: Path = RESULTS) -> list[Path]:
             axis.spines[["bottom", "left"]].set_color("#a9b5be")
             axis.margins(x=0.02)
 
-        path = results_dir / f"{split}_capital_drawdown.png"
+        path = output_dir / f"{split}_capital_drawdown{chart_suffix}.png"
         figure.savefig(path, dpi=170)
         paths.append(path)
     return paths
